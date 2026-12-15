@@ -355,9 +355,9 @@ bool RenderDevice::isInReset() const
     return m_inReset;
 }
 
-std::unique_ptr<RenderDevice> RenderDevice::open(const QString &path, int authenticatedFd)
+std::unique_ptr<RenderDevice> RenderDevice::open(const QString &path, int authenticatedFd, bool useSuppliedFd)
 {
-    auto drmDevice = DrmDevice::openWithAuthentication(path, authenticatedFd);
+    auto drmDevice = DrmDevice::openWithAuthentication(path, authenticatedFd, useSuppliedFd);
     if (!drmDevice) {
         return nullptr;
     }

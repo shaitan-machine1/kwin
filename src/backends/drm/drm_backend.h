@@ -77,6 +77,7 @@ private:
     void addOutput(BackendOutput *output);
     void removeOutput(BackendOutput *output);
     void handleUdevEvent();
+    void scanGpus();
     DrmGpu *addGpu(const QString &fileName);
 
     std::unique_ptr<Udev> m_udev;

@@ -6,6 +6,7 @@
 
 #include "session.h"
 #include "session_consolekit.h"
+#include "session_libseat.h"
 #include "session_logind.h"
 #include "session_noop.h"
 
@@ -35,6 +36,9 @@ std::unique_ptr<Session> Session::create()
 
 std::unique_ptr<Session> Session::create(Type type)
 {
+    if (type == Type::Libseat) {
+        return LibseatSession::create();
+    }
     for (const auto &sessionInfo : s_availableSessions) {
         if (sessionInfo.type == type) {
             return sessionInfo.createFunc();

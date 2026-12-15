@@ -321,6 +321,7 @@ set_package_properties(UDev PROPERTIES
 
 find_package(Libdrm 2.4.127)
 set_package_properties(Libdrm PROPERTIES TYPE REQUIRED PURPOSE "Required for drm output on Wayland.")
+pkg_check_modules(Libseat IMPORTED_TARGET libseat REQUIRED)
 
 find_package(gbm)
 set_package_properties(gbm PROPERTIES TYPE REQUIRED PURPOSE "Required for egl output of drm backend.")

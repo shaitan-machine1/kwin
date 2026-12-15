@@ -33,6 +33,8 @@
 #include "backends/x11/x11_windowed_backend.h"
 #include "xwayland/xwayland.h"
 #include "xwayland/xwaylandlauncher.h"
+#include "xauthority.h"
+#include "xwaylandsocket.h"
 #endif
 
 // KDE
@@ -54,6 +56,7 @@
 
 #include <sched.h>
 #include <sys/resource.h>
+#include <unistd.h>
 
 #include <iomanip>
 #include <iostream>
@@ -123,7 +126,9 @@ ApplicationWayland::~ApplicationWayland()
         effects->unloadAllEffects();
     }
 
-    Compositor::self()->stop();
+    if (auto compositor = Compositor::self()) {
+        compositor->stop();
+    }
 
 #if KWIN_BUILD_X11
     m_xwayland.reset();
@@ -305,6 +310,17 @@ int main(int argc, char *argv[])
         pthread_atfork(nullptr, nullptr, KWin::restoreNofileLimit);
     }
 
+    int readinessFd = -1;
+    if (qEnvironmentVariableIsSet("NOTIFY_FD")) {
+        bool ok = false;
+        readinessFd = qEnvironmentVariableIntValue("NOTIFY_FD", &ok);
+        if (!ok || readinessFd <= STDERR_FILENO || fcntl(readinessFd, F_SETFD, FD_CLOEXEC) < 0) {
+            qCritical("Invalid NOTIFY_FD");
+            return 1;
+        }
+        qunsetenv("NOTIFY_FD");
+    }
+    KWin::FileDescriptor readiness(readinessFd);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
 
     const QStringList kwinEnvs = environment.keys() | std::views::filter([](const QString &key) {
@@ -327,6 +343,11 @@ int main(int argc, char *argv[])
     // The gains are minimal, disable until it's fixed
     QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
 
+#if KWIN_BUILD_X11
+    // Keep the bound sockets alive until KWin (including Xwayland) is destroyed.
+    std::unique_ptr<KWin::XwaylandSocket> reservedX11;
+    std::unique_ptr<KWin::XwaylandSocket> reservedX11Init;
+#endif
     KWin::ApplicationWayland a(argc, argv);
 
     // Reset the environment variables so we don't propagate them to our children (e.g. apps
@@ -347,6 +368,9 @@ int main(int argc, char *argv[])
 #if KWIN_BUILD_X11
     QCommandLineOption xwaylandOption(QStringLiteral("xwayland"),
                                       i18n("Start a rootless Xwayland server."));
+    QCommandLineOption reservedX11Option(QStringLiteral("reserved-xwayland-display"),
+                                         i18n("Bind an X11 display reserved by the session supervisor."),
+                                         QStringLiteral("display"));
 #endif
     QCommandLineOption waylandSocketOption(QStringList{QStringLiteral("s"), QStringLiteral("socket")},
                                            i18n("Name of the Wayland socket to listen on. If not set \"wayland-0\" is used."),
@@ -411,12 +435,14 @@ int main(int argc, char *argv[])
                                      i18n("Exits this instance so it can be restarted by kwin_wayland_wrapper."));
 
     QCommandLineOption drmOption(QStringLiteral("drm"), i18n("Render through drm node."));
+    QCommandLineOption managedLibseatOption(QStringLiteral("managed-libseat"), i18n("Require an inherited libseat seatd stream for DRM."));
     QCommandLineOption locale1Option(QStringLiteral("locale1"), i18n("Extract locale information from locale1 rather than the user's configuration"));
 
     QCommandLineParser parser;
     a.setupCommandLine(&parser);
 #if KWIN_BUILD_X11
     parser.addOption(xwaylandOption);
+    parser.addOption(reservedX11Option);
 #endif
     parser.addOption(waylandSocketOption);
     parser.addOption(waylandSocketFdOption);
@@ -436,6 +462,7 @@ int main(int argc, char *argv[])
     parser.addOption(scaleOption);
     parser.addOption(outputCountOption);
     parser.addOption(drmOption);
+    parser.addOption(managedLibseatOption);
     parser.addOption(locale1Option);
     parser.addOption(fullscreenOption);
 
@@ -563,9 +590,14 @@ int main(int argc, char *argv[])
         outputCount = std::max(1, count);
     }
 
+    const bool managedSeat = parser.isSet(managedLibseatOption) || qEnvironmentVariableIsSet("SEATD_FD");
+    if (managedSeat && backendType != BackendType::Kms) {
+        std::cerr << "Managed libseat requires the DRM backend" << std::endl;
+        return 1;
+    }
     switch (backendType) {
     case BackendType::Kms:
-        a.setSession(KWin::Session::create());
+        a.setSession(managedSeat ? KWin::Session::create(KWin::Session::Type::Libseat) : KWin::Session::create());
         if (!a.session()) {
             std::cerr << "FATAL ERROR: could not acquire a session" << std::endl;
             return 1;
@@ -659,10 +691,43 @@ int main(int argc, char *argv[])
     QObject::connect(&a, &KWin::Application::workspaceCreated, server, &KWin::WaylandServer::initWorkspace);
 
 #if KWIN_BUILD_X11
+    if (parser.isSet(reservedX11Option)
+        && (!parser.isSet(xwaylandOption) || !parser.isSet(xwaylandXAuthorityOption) || parser.isSet(xwaylandListenFdOption)
+            || parser.isSet(xwaylandDisplayOption) || parser.isSet(xwaylandInitFdOption) || parser.isSet(xwaylandInitDisplayOption))) {
+        qCritical("Reserved Xwayland display requires --xwayland and --xwayland-xauthority, without prebound X11 descriptors");
+        return 1;
+    }
     if (parser.isSet(xwaylandOption)) {
         a.setStartXwayland(true);
 
-        if (parser.isSet(xwaylandListenFdOption)) {
+        if (parser.isSet(reservedX11Option)) {
+            const QString displayName = parser.value(reservedX11Option);
+            bool ok;
+            const int number = displayName.mid(1).toInt(&ok);
+            if (!ok || number < 0 || number > 65535 || displayName != QStringLiteral(":%1").arg(number)) {
+                qCritical("Invalid reserved X11 display");
+                return 1;
+            }
+            using Socket = KWin::XwaylandSocket;
+            reservedX11 = std::make_unique<Socket>(Socket::OperationMode::CloseFdsOnExec, number);
+            reservedX11Init = std::make_unique<Socket>(Socket::OperationMode::CloseFdsOnExec);
+            if (!reservedX11->isValid() || !reservedX11Init->isValid()) {
+                qCritical("Could not bind Xwayland display sockets");
+                return 1;
+            }
+            const QString authority = parser.value(xwaylandXAuthorityOption);
+            if (!installXauthorityFile({number, reservedX11Init->display()}, authority)) {
+                qCritical("Could not install reserved Xwayland authority file");
+                return 1;
+            }
+            for (int fd : reservedX11->fileDescriptors()) {
+                a.addXwaylandSocketFileDescriptor(fd);
+            }
+            a.setXwaylandDisplay(displayName);
+            a.setXwaylandInitFd(reservedX11Init->fileDescriptors().constLast());
+            a.setXwaylandInitDisplay(reservedX11Init->name());
+            a.setXwaylandXauthority(authority);
+        } else if (parser.isSet(xwaylandListenFdOption)) {
             const QStringList fdStrings = parser.values(xwaylandListenFdOption);
             for (const QString &fdString : fdStrings) {
                 bool ok;
@@ -708,6 +773,18 @@ int main(int argc, char *argv[])
     a.setInputMethodServerToStart(parser.value(inputMethodOption));
     a.start();
 
+    if (readiness.isValid()) {
+        constexpr char ready[] = "READY=1\n";
+        ssize_t written;
+        do {
+            written = ::write(readiness.get(), ready, sizeof(ready) - 1);
+        } while (written < 0 && errno == EINTR);
+        if (written != sizeof(ready) - 1) {
+            qCritical("Could not notify compositor readiness");
+            return 1;
+        }
+        readiness = KWin::FileDescriptor();
+    }
     return a.exec();
 }
 

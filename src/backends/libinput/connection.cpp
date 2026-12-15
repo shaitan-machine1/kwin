@@ -158,13 +158,32 @@ void Connection::doSetup()
     m_notifier = std::make_unique<QSocketNotifier>(m_input->fileDescriptor(), QSocketNotifier::Read);
     connect(m_notifier.get(), &QSocketNotifier::activated, this, &Connection::handleEvent);
 
-    connect(m_input->session(), &Session::activeChanged, this, [this](bool active) {
-        if (active) {
-            if (!m_input->isSuspended()) {
-                return;
+    const bool managed = m_input->session()->isManaged();
+    if (managed) {
+        connect(m_input->session(), &Session::devicesSuspending, this, [this] {
+            // Drop pending interaction from the old seat generation, but
+            // preserve device bookkeeping (including suspension removals).
+            {
+                QMutexLocker locker(&m_mutex);
+                std::erase_if(m_eventQueue, [](const auto &event) {
+                    return event->type() != LIBINPUT_EVENT_DEVICE_ADDED && event->type() != LIBINPUT_EVENT_DEVICE_REMOVED;
+                });
             }
-            m_input->resume();
-        } else {
+            if (!m_input->isSuspended()) {
+                m_input->suspend();
+            }
+            handleEvent();
+        }, Qt::BlockingQueuedConnection);
+        if (!m_input->session()->isActive()) {
+            m_input->suspend();
+        }
+    }
+    connect(m_input->session(), &Session::activeChanged, this, [this, managed](bool active) {
+        if (active) {
+            if (m_input->isSuspended() && (!managed || m_input->session()->isActive())) {
+                m_input->resume();
+            }
+        } else if (!managed) {
             deactivate();
         }
     });
@@ -190,7 +209,10 @@ void Connection::handleEvent()
         if (!event) {
             break;
         }
-        m_eventQueue.push_back(std::move(event));
+        if (!m_input->session()->isManaged() || m_input->session()->isActive()
+            || event->type() == LIBINPUT_EVENT_DEVICE_ADDED || event->type() == LIBINPUT_EVENT_DEVICE_REMOVED) {
+            m_eventQueue.push_back(std::move(event));
+        }
     } while (true);
     if (wasEmpty && !m_eventQueue.empty()) {
         Q_EMIT eventsRead();

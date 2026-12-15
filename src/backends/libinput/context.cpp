@@ -152,7 +152,7 @@ int Context::openRestricted(const char *path, int flags)
             return -1;
         }
 
-        if (!(flags & O_CLOEXEC)) {
+        if (!(flags & O_CLOEXEC) && !m_session->isManaged()) {
             fl &= ~FD_CLOEXEC;
         }
 

@@ -22,6 +22,8 @@ public:
     };
 
     XwaylandSocket(OperationMode operationMode);
+    // The session supervisor holds the conventional X11 lock for reservedDisplay.
+    XwaylandSocket(OperationMode operationMode, int reservedDisplay);
     ~XwaylandSocket();
 
     bool isValid() const;

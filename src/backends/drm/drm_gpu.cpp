@@ -125,7 +125,7 @@ DrmGpu::DrmGpu(DrmBackend *backend, int fd, std::unique_ptr<DrmDevice> &&device)
     GpuManager::self()->scanForRenderDevices();
     if (!GpuManager::self()->softwareDevice()) {
         // fallback for software rendering
-        auto fallbackDevice = RenderDevice::open(m_drmDevice->path(), m_fd);
+        auto fallbackDevice = RenderDevice::open(m_drmDevice->path(), m_fd, m_platform->session()->isManaged());
         m_kmsRenderDevice = fallbackDevice.get();
         if (!fallbackDevice) {
             qCWarning(KWIN_DRM, "Opening render device for %s failed", qPrintable(m_drmDevice->path()));
@@ -159,6 +159,11 @@ DrmGpu::~DrmGpu()
 
 FileDescriptor DrmGpu::createNonMasterFd() const
 {
+    if (m_platform->session()->isManaged()) {
+        // Do not bypass the broker by opening a fresh primary-node FD for
+        // DRM leasing. The inherited stream does not authorize such FDs.
+        return FileDescriptor{};
+    }
     char *path = drmGetDeviceNameFromFd2(m_fd);
     FileDescriptor fd{open(path, O_RDWR | O_CLOEXEC)};
     free(path);

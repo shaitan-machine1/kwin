@@ -10,7 +10,11 @@
 
 #include "xauthority.h"
 
+#include <cstdio>
+
 #include <QDataStream>
+#include <QDir>
+#include <QFileInfo>
 #include <QList>
 #include <QRandomGenerator>
 #include <QStandardPaths>
@@ -46,11 +50,8 @@ static QByteArray generateXauthorityCookie()
     return cookie;
 }
 
-bool generateXauthorityFile(const QList<int> &displays, QTemporaryFile *authorityFile)
+static bool writeXauthorityFile(const QList<int> &displays, QTemporaryFile *authorityFile)
 {
-    const QString runtimeDirectory = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
-
-    authorityFile->setFileTemplate(runtimeDirectory + QStringLiteral("/xauth_XXXXXX"));
     if (!authorityFile->open()) {
         return false;
     }
@@ -76,4 +77,31 @@ bool generateXauthorityFile(const QList<int> &displays, QTemporaryFile *authorit
     }
 
     return true;
+}
+
+bool generateXauthorityFile(const QList<int> &displays, QTemporaryFile *authorityFile)
+{
+    const QString runtimeDirectory = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    authorityFile->setFileTemplate(runtimeDirectory + QStringLiteral("/xauth_XXXXXX"));
+    return writeXauthorityFile(displays, authorityFile);
+}
+
+bool installXauthorityFile(const QList<int> &displays, const QString &path)
+{
+    const QString runtime = QFile::decodeName(qgetenv("XDG_RUNTIME_DIR"));
+    const QString name = QFileInfo(path).fileName();
+    if (!QDir::isAbsolutePath(runtime) || name.isEmpty() || name == QStringLiteral(".") || name == QStringLiteral("..")
+        || path != runtime + QLatin1Char('/') + name) {
+        return false;
+    }
+
+    QTemporaryFile authorityFile(runtime + QStringLiteral("/xauth_XXXXXX"));
+    if (!writeXauthorityFile(displays, &authorityFile)) {
+        return false;
+    }
+    const auto temporaryPath = QFile::encodeName(authorityFile.fileName());
+    authorityFile.close();
+    // Replace the previous generation atomically. POSIX rename replaces a
+    // symlink itself, rather than writing through it to another file.
+    return std::rename(temporaryPath.constData(), QFile::encodeName(path).constData()) == 0;
 }

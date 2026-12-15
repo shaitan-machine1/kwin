@@ -11,6 +11,8 @@
 
 #include <QList>
 
+class QString;
 class QTemporaryFile;
 
 bool generateXauthorityFile(const QList<int> &displays, QTemporaryFile *authorityFile);
+bool installXauthorityFile(const QList<int> &displays, const QString &path);

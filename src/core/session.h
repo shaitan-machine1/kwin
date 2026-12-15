@@ -38,6 +38,7 @@ public:
         Noop,
         ConsoleKit,
         Logind,
+        Libseat,
     };
 
     /**
@@ -55,6 +56,8 @@ public:
      * Returns @c true if the session is active; otherwise returns @c false.
      */
     virtual bool isActive() const = 0;
+
+    virtual bool isManaged() const { return false; }
 
     /**
      * Returns the capabilities supported by the session.
@@ -107,6 +110,10 @@ Q_SIGNALS:
      * This signal is emitted when the active state of the session has changed.
      */
     void activeChanged(bool active);
+
+    // Managed input consumers synchronously close this generation before the
+    // session can acknowledge withdrawal. Don't use this for sleep notices.
+    void devicesSuspending();
 
     /**
      * This signal is emitted when the specified device can be used again.

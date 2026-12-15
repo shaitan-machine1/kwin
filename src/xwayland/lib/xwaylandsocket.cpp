@@ -126,6 +126,9 @@ static int listen_helper(const QString &filePath, UnixSocketAddress::Type type, 
 
     if (listen(fileDescriptor, 1) == -1) {
         close(fileDescriptor);
+        if (type == UnixSocketAddress::Type::Unix) {
+            QFile::remove(filePath);
+        }
         return -1;
     }
 
@@ -161,6 +164,34 @@ static bool checkSocketsDirectory()
     }
 
     return true;
+}
+
+XwaylandSocket::XwaylandSocket(OperationMode mode, int reservedDisplay)
+{
+    if (reservedDisplay < 0 || reservedDisplay > 65535 || !checkSocketsDirectory()) {
+        return;
+    }
+
+    const QString path = socketFileNameForDisplay(reservedDisplay);
+#if defined(Q_OS_LINUX)
+    const int abstractFd = listen_helper(path, UnixSocketAddress::Type::Abstract, mode);
+    if (abstractFd < 0) {
+        return;
+    }
+    auto closeAbstract = qScopeGuard([abstractFd]() { close(abstractFd); });
+#endif
+    // Unlike automatic allocation, never unlink a candidate pathname before bind.
+    const int unixFd = listen_helper(path, UnixSocketAddress::Type::Unix, mode);
+    if (unixFd < 0) {
+        return;
+    }
+    m_fileDescriptors.append(unixFd);
+#if defined(Q_OS_LINUX)
+    m_fileDescriptors.append(abstractFd);
+    closeAbstract.dismiss();
+#endif
+    m_display = reservedDisplay;
+    m_socketFilePath = path;
 }
 
 XwaylandSocket::XwaylandSocket(OperationMode mode)
