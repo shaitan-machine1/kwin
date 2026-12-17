@@ -21,6 +21,7 @@
 #include "effect/effecthandler.h"
 #include "inputmethod.h"
 #include "tabletmodemanager.h"
+#include "utils/filedescriptor.h"
 #include "utils/realtime.h"
 #include "wayland/clientconnection.h"
 #include "wayland/display.h"
@@ -52,9 +53,13 @@
 #include <QtPlugin>
 #include <qplatformdefs.h>
 
+#include <fcntl.h>
 #include <sched.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
+#include <cerrno>
 #include <iomanip>
 #include <iostream>
 
@@ -307,6 +312,21 @@ int main(int argc, char *argv[])
         pthread_atfork(nullptr, nullptr, KWin::restoreNofileLimit);
     }
 
+    KWin::FileDescriptor readiness;
+    if (qEnvironmentVariableIsSet("NOTIFY_FD")) {
+        const QByteArray value = qgetenv("NOTIFY_FD");
+        bool ok = false;
+        const int fd = value.toInt(&ok);
+        struct stat info;
+        const int status = ok && fd > STDERR_FILENO ? fcntl(fd, F_GETFL) : -1;
+        if (status < 0 || QByteArray::number(fd) != value || (status & O_ACCMODE) != O_WRONLY
+            || fstat(fd, &info) < 0 || !S_ISFIFO(info.st_mode) || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) {
+            qCritical("NOTIFY_FD must name an open writable pipe above standard IO");
+            return 1;
+        }
+        readiness = KWin::FileDescriptor(fd);
+        qunsetenv("NOTIFY_FD");
+    }
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
 
     const QStringList kwinEnvs = environment.keys() | std::views::filter([](const QString &key) {
@@ -718,6 +738,24 @@ int main(int argc, char *argv[])
     a.setInputMethodServerToStart(parser.value(inputMethodOption));
     a.start();
 
+    if (readiness.isValid()) {
+        // Let startup's queued events run first; in particular, a queued
+        // quit on fatal initialization failure must not report readiness.
+        QMetaObject::invokeMethod(
+            &a,
+            [readyFd = std::move(readiness)]() {
+                constexpr char ready[] = "READY=1\n";
+                ssize_t written;
+                do {
+                    written = ::write(readyFd.get(), ready, sizeof(ready) - 1);
+                } while (written < 0 && errno == EINTR);
+                if (written != sizeof(ready) - 1) {
+                    qCritical("Could not notify compositor readiness");
+                    QCoreApplication::exit(1);
+                }
+            },
+            Qt::QueuedConnection);
+    }
     return a.exec();
 }
 
