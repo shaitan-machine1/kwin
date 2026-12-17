@@ -75,6 +75,7 @@ target_sources(kwin PRIVATE
     core/renderviewport.cpp
     core/session.cpp
     core/session_consolekit.cpp
+    core/session_libseat.cpp
     core/session_logind.cpp
     core/session_noop.cpp
     core/shmgraphicsbufferallocator.cpp
@@ -264,6 +265,7 @@ target_link_libraries(kwin
         Vulkan::Vulkan
 
     PRIVATE
+        PkgConfig::Libseat
         Qt::Concurrent
         Qt::GuiPrivate
         Qt::Svg

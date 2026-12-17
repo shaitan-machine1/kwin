@@ -8,7 +8,9 @@
 */
 #include "gpumanager.h"
 #include "drmdevice.h"
+#include "main.h"
 #include "opengl/egldisplay.h"
+#include "session.h"
 #include "utils/common.h"
 #include "utils/envvar.h"
 #include "utils/udev.h"
@@ -227,7 +229,14 @@ RenderDevice *GpuManager::findCompatibleRenderDevice(drmDevicePtr device) const
 void GpuManager::scanForRenderDevices()
 {
     if (m_explicitRenderNodes.has_value()) {
-        for (const QString &path : *m_explicitRenderNodes) {
+        const bool brokered = kwinApp()->session() && kwinApp()->session()->isManaged();
+        const auto renderNodes = brokered ? m_udev->listRenderNodes() : std::vector<std::unique_ptr<UdevDevice>>{};
+        for (const QString &configuredPath : *m_explicitRenderNodes) {
+            const QString path = brokered ? QFileInfo(configuredPath).canonicalFilePath() : configuredPath;
+            if (brokered && !std::ranges::contains(renderNodes, path, [](const auto &node) { return node->devNode(); })) {
+                qCWarning(KWIN_CORE) << "Ignoring non-render node in KWIN_RENDER_NODES with libseat:" << configuredPath;
+                continue;
+            }
             if (std::ranges::contains(m_renderDevices, path, &RenderDevice::path)) {
                 continue;
             }

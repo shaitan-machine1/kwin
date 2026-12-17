@@ -123,7 +123,9 @@ ApplicationWayland::~ApplicationWayland()
         effects->unloadAllEffects();
     }
 
-    Compositor::self()->stop();
+    if (auto compositor = Compositor::self()) {
+        compositor->stop();
+    }
 
 #if KWIN_BUILD_X11
     m_xwayland.reset();
@@ -411,6 +413,7 @@ int main(int argc, char *argv[])
                                      i18n("Exits this instance so it can be restarted by kwin_wayland_wrapper."));
 
     QCommandLineOption drmOption(QStringLiteral("drm"), i18n("Render through drm node."));
+    QCommandLineOption libseatOption(QStringLiteral("libseat"), i18n("Use libseat for DRM and input access (set LIBSEAT_BACKEND to seatd or logind)."));
     QCommandLineOption locale1Option(QStringLiteral("locale1"), i18n("Extract locale information from locale1 rather than the user's configuration"));
 
     QCommandLineParser parser;
@@ -436,6 +439,7 @@ int main(int argc, char *argv[])
     parser.addOption(scaleOption);
     parser.addOption(outputCountOption);
     parser.addOption(drmOption);
+    parser.addOption(libseatOption);
     parser.addOption(locale1Option);
     parser.addOption(fullscreenOption);
 
@@ -563,9 +567,15 @@ int main(int argc, char *argv[])
         outputCount = std::max(1, count);
     }
 
+    const bool useLibseat = parser.isSet(libseatOption);
+    if (useLibseat && backendType != BackendType::Kms) {
+        qCritical("--libseat requires the DRM backend");
+        return 1;
+    }
+
     switch (backendType) {
     case BackendType::Kms:
-        a.setSession(KWin::Session::create());
+        a.setSession(useLibseat ? KWin::Session::create(KWin::Session::Type::Libseat) : KWin::Session::create());
         if (!a.session()) {
             std::cerr << "FATAL ERROR: could not acquire a session" << std::endl;
             return 1;

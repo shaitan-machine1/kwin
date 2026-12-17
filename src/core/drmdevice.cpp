@@ -170,9 +170,9 @@ std::unique_ptr<DrmDevice> DrmDevice::open(const QString &path)
     return openWithAuthentication(path, -1);
 }
 
-std::unique_ptr<DrmDevice> DrmDevice::openWithAuthentication(const QString &path, int authenticatedFd)
+std::unique_ptr<DrmDevice> DrmDevice::openWithAuthentication(const QString &path, int authenticatedFd, bool useSuppliedFd)
 {
-    FileDescriptor fd(::open(path.toLocal8Bit(), O_RDWR | O_CLOEXEC));
+    FileDescriptor fd(useSuppliedFd ? fcntl(authenticatedFd, F_DUPFD_CLOEXEC, 3) : ::open(path.toLocal8Bit(), O_RDWR | O_CLOEXEC));
     if (!fd.isValid()) {
         qCWarning(KWIN_CORE, "Failed to open drm node %s: %s", qPrintable(path), strerror(errno));
         return nullptr;
@@ -182,7 +182,7 @@ std::unique_ptr<DrmDevice> DrmDevice::openWithAuthentication(const QString &path
         qCWarning(KWIN_CORE) << "Failed to fstat drm fd" << path;
         return nullptr;
     }
-    if (authenticatedFd != -1) {
+    if (!useSuppliedFd && authenticatedFd != -1) {
         drm_magic_t magic;
         if (drmGetMagic(fd.get(), &magic) < 0) {
             qCDebug(KWIN_CORE) << "Failed to get the drm magic token for" << path;

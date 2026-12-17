@@ -17,6 +17,7 @@
 #include "core/gpumanager.h"
 #include "core/graphicsbufferview.h"
 #include "core/outputbackend.h"
+#include "core/session.h"
 #include "core/outputlayer.h"
 #include "core/renderbackend.h"
 #include "core/renderdevice.h"
@@ -87,7 +88,7 @@ Compositor::Compositor(QObject *workspace)
         if (m_primaryDevice != device) {
             return;
         }
-        if (GpuManager::self()->renderDevices().empty()) {
+        if (GpuManager::self()->renderDevices().empty() && !kwinApp()->session()->isManaged()) {
             qCFatal(KWIN_CORE, "All GPUs were removed!");
             return;
         }
@@ -96,9 +97,20 @@ Compositor::Compositor(QObject *workspace)
         m_primaryDevice = nullptr;
         // this will choose a new render device
         start();
-        qCWarning(KWIN_CORE, "Switched primary GPU to %s", qPrintable(m_primaryDevice->path()));
+        if (m_primaryDevice) {
+            qCWarning(KWIN_CORE, "Switched primary GPU to %s", qPrintable(m_primaryDevice->path()));
+        }
         Q_EMIT primaryGpuChanged();
     });
+    if (kwinApp()->session()->isManaged()) {
+        // Endpoints and Workspace can come up before the first seat grant.
+        // Retry only after the DRM backend has enumerated the new generation.
+        connect(kwinApp()->outputBackend(), &OutputBackend::outputsQueried, this, [this] {
+            if (KWin::workspace() && !kwinApp()->outputBackend()->outputs().isEmpty()) {
+                start();
+            }
+        });
+    }
 }
 
 Compositor::~Compositor()
@@ -352,6 +364,9 @@ void Compositor::start()
 
     if (!m_backend) {
         m_state = State::Off;
+        if (kwinApp()->session()->isManaged() && kwinApp()->outputBackend()->outputs().isEmpty()) {
+            return;
+        }
 
         qCCritical(KWIN_CORE) << "The used windowing system requires compositing";
         qCCritical(KWIN_CORE) << "We are going to quit KWin now as it is broken";

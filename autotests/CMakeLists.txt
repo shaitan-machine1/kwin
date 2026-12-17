@@ -8,6 +8,19 @@ add_subdirectory(wayland)
 # As the test isn't doing anything platform specific, only run it on Linux
 if(CMAKE_SYSTEM_NAME MATCHES "Linux")
     add_subdirectory(drm)
+
+    # Compile the session against an in-process libseat API double. No broker,
+    # system services or privileged device access are needed by this test.
+    add_executable(testLibseatSession
+        test_libseat_session.cpp
+        ../src/core/session.h
+        ../src/core/session_libseat.cpp
+        ../src/utils/filedescriptor.cpp
+    )
+    target_include_directories(testLibseatSession PRIVATE ${Libseat_INCLUDE_DIRS})
+    target_link_libraries(testLibseatSession PRIVATE Qt::DBus Qt::Gui Qt::Test)
+    add_test(NAME kwin-testLibseatSession COMMAND testLibseatSession)
+    ecm_mark_as_test(testLibseatSession)
 endif()
 
 ########################################################

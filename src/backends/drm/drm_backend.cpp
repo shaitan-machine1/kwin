@@ -61,7 +61,8 @@ public:
         timer.start();
         // Switching between sessions / drm masters seems to be racy in some situations.
         // Lacking a proper solution for that, retry opening the node for up to 5s.
-        while (!fd.has_value() && fd.error() == Session::Error::EBusy && timer.durationElapsed() < 5s) {
+        // libseat must keep dispatching while a seat switch is in progress.
+        while (!m_session->isManaged() && !fd.has_value() && fd.error() == Session::Error::EBusy && timer.durationElapsed() < 5s) {
             qCDebug(KWIN_DRM, "Retrying openRestricted(%s)", qPrintable(filePath));
             std::this_thread::sleep_for(100ms);
             fd = m_session->openRestricted(filePath);
@@ -156,17 +157,24 @@ bool DrmBackend::initialize()
         }
     });
 
-    if (!m_explicitGpus.isEmpty()) {
-        for (const QString &fileName : m_explicitGpus) {
-            addGpu(QFileInfo(fileName).canonicalFilePath());
-        }
-    } else {
-        const auto devices = m_udev->listGPUs();
-        for (const auto &device : devices) {
-            if (device->seat() == m_session->seat()) {
-                addGpu(device->devNode());
+    if (m_session->isManaged()) {
+        connect(m_session, &Session::activeChanged, this, [this](bool active) {
+            if (active) {
+                scanGpus();
+                updateOutputs();
+            } else {
+                // Removing the outputs disconnects their render loops; GPU
+                // destruction joins the KMS workers before the auth FD closes.
+                for (const auto &gpu : m_gpus) {
+                    gpu->setRemoved();
+                }
+                updateOutputs();
+                m_gpuAuthHandles.clear();
             }
-        }
+        });
+    }
+    if (!m_session->isManaged() || m_session->isActive()) {
+        scanGpus();
     }
 
     // setup udevMonitor
@@ -183,9 +191,28 @@ bool DrmBackend::initialize()
     return true;
 }
 
+void DrmBackend::scanGpus()
+{
+    if (!m_explicitGpus.isEmpty()) {
+        for (const QString &fileName : m_explicitGpus) {
+            addGpu(QFileInfo(fileName).canonicalFilePath());
+        }
+    } else {
+        for (const auto &device : m_udev->listGPUs()) {
+            if (device->seat() == m_session->seat()) {
+                addGpu(device->devNode());
+            }
+        }
+    }
+}
+
 void DrmBackend::handleUdevEvent()
 {
     while (auto device = m_udevMonitor->getDevice()) {
+        if (m_session->isManaged() && !m_session->isActive()) {
+            // Drain the monitor; activation always enumerates current devices.
+            continue;
+        }
         int devNum = -1;
         const bool isPrimaryNode = sscanf(device->sysName().data(), DRM_PRIMARY_MINOR_NAME "%d", &devNum) == 1;
         if (!isPrimaryNode) {
@@ -216,12 +243,12 @@ void DrmBackend::handleUdevEvent()
                 updateOutputs(gpu);
             }
         } else if (device->action() == QLatin1StringView("remove")) {
-            m_gpuAuthHandles.remove(device->devNode());
-            DrmGpu *gpu = findGpu(device->devNum());
-            if (gpu) {
+            if (DrmGpu *gpu = findGpu(device->devNum())) {
                 gpu->setRemoved();
                 updateOutputs(gpu);
             }
+            // Do not release broker ownership until the GPU is quiescent.
+            m_gpuAuthHandles.remove(device->devNode());
         } else if (device->action() == QLatin1StringView("change")) {
             DrmGpu *gpu = findGpu(device->devNum());
             if (gpu) {
@@ -247,8 +274,8 @@ DrmGpu *DrmBackend::addGpu(const QString &fileName)
         return nullptr;
     }
 
-    auto drmDevice = DrmDevice::openWithAuthentication(fileName, authHandle->fd());
-    if (!drmDevice) {
+    auto drmDevice = DrmDevice::openWithAuthentication(fileName, authHandle->fd(), m_session->isManaged());
+    if (!drmDevice || findGpu(drmDevice->deviceId())) {
         return nullptr;
     }
 
