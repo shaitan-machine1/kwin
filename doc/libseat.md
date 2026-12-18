@@ -18,10 +18,12 @@ ordinary backend selection. Nested and headless backends do not use this option.
 The seat reported by libseat must match `XDG_SEAT` if supplied. `XDG_VTNR` is
 optional; pass the graphical VT number for KWin's VT shortcuts, not the VT of
 a parent terminal. KWin can start while the seat is inactive. It opens devices
-on activation and releases them before acknowledging deactivation. DRM leasing
-is not available in this mode: KWin does not open an additional unbrokered
-primary node to create a lease. Ordinary render nodes may still be opened
-without the broker. Sleep notifications and delay inhibitors still use login1.
+on activation and releases them before acknowledging deactivation. KWin does
+not advertise `wp_drm_lease_device_v1` in this mode. Binding that protocol
+requires an independent non-master DRM FD, and KWin does not open a primary
+node outside the broker to supply it. This does not disable Xwayland or
+ordinary render-node access. Native logind DRM leasing is unchanged. Sleep
+notifications and delay inhibitors still use login1.
 
 `kwin-testLibseatSession` exercises selection, activity transitions and FD
 ownership with a test double. It does not replace tests using a real broker,

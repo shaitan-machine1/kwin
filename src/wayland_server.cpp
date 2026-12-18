@@ -592,7 +592,9 @@ void WaylandServer::initWorkspace()
         initScreenLocker();
     }
 
-    if (auto backend = qobject_cast<DrmBackend *>(kwinApp()->outputBackend())) {
+    if (auto backend = qobject_cast<DrmBackend *>(kwinApp()->outputBackend()); backend && !backend->session()->isManaged()) {
+        // Binding the lease global requires an independent non-master DRM FD.
+        // Managed sessions cannot open that FD outside the seat broker.
         m_leaseManager = new DrmLeaseManagerV1(backend, m_display, m_display);
     }
 
